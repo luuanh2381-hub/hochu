@@ -123,7 +123,7 @@ function renderToday() {
   </div>
   <div class="panel">
     <details class="td-settings">
-      <summary class="panel-title">⚙️ Cài đặt hằng ngày <span class="td-settings-hint">giới hạn ôn/từ mới · câu luyện thêm</span></summary>
+      <summary class="panel-title">⚙️ Cài đặt hằng ngày <span class="td-settings-hint">giới hạn ôn/từ mới · dạng bài</span></summary>
       <div class="study-settings-row">
         <span>♾️ Học không giới hạn mỗi ngày</span>
         <input type="checkbox" ${ui.unlimitedStudy ? 'checked' : ''} onchange="updateStudySetting('unlimitedStudy', this.checked)">
@@ -143,7 +143,7 @@ function renderToday() {
       <div class="study-settings-row">
         <span>⏱ Số thẻ tối đa mỗi buổi học</span>
         <select onchange="rvSetSentenceCount(this.value); invalidateTodayDashboardCache(); loadStudyDashboard()">
-          ${[['all', 'Tất cả (theo giới hạn ngày) — mặc định'], [0, 'Tắt (chỉ luyện bổ sung)'], [2, '2 thẻ'], [6, '6 thẻ'], [10, '10 thẻ'], [15, '15 thẻ']].map(([v, t]) => `<option value="${v}" ${tdSessionCapSetting() === v ? 'selected' : ''}>${t}</option>`).join('')}
+          ${[['all', 'Tất cả (theo giới hạn ngày) — mặc định'], [2, '2 thẻ'], [6, '6 thẻ'], [10, '10 thẻ'], [15, '15 thẻ']].map(([v, t]) => `<option value="${v}" ${tdSessionCapSetting() === v ? 'selected' : ''}>${t}</option>`).join('')}
         </select>
       </div>
       <div class="study-settings-row">
@@ -370,15 +370,13 @@ function renderTodayPanel(data) {
     pr ? cell('lesson', `⏱ ${tdFmtDuration(pr.durationSeconds)}`, 'Thời gian học thực', 'không tính lúc chuyển tab / không thao tác') : '',
   ].join('');
 
-  // V113: MỤC TIÊU ƯU TIÊN CHÍNH của phiên — chọn theo thứ tự cố định, KHÔNG bỏ qua thẻ đến hạn: ôn đến hạn → củng cố → kỹ năng yếu → kiểm tra sau nghỉ.
+  // MỤC TIÊU ƯU TIÊN CHÍNH của phiên FSRS: ôn đến hạn → củng cố → từ mới.
   let goalHtml = '';
   {
     let goal = null;
     if ((data.dueCount || 0) > 0) goal = `Ưu tiên ôn ${data.dueCount} thẻ đến hạn theo lịch FSRS.`;
     else if (b && b.reinforce > 0) goal = `Ưu tiên củng cố ${b.reinforce} từ đang học / học lại.`;
     else if ((data.newInCurrentLesson || 0) > 0) goal = `Học ${data.newInCurrentLesson} từ mới của Bài ${data.currentLesson}.`;
-    else if (b && b.weakSkill > 0) goal = `Luyện thêm kỹ năng yếu của ${b.weakSkill} từ (luyện bổ sung, không đổi lịch FSRS).`;
-    else if (b && b.delayed > 0) goal = `Kiểm tra lại sau khoảng nghỉ cho ${b.delayed} từ.`;
     if (goal) goalHtml = `<div class="td-goal-banner">🎯 Mục tiêu chính: ${goal}</div>`;
   }
   let unique = '';
@@ -393,40 +391,15 @@ function renderTodayPanel(data) {
       <br>Phân biệt: <i>từ</i> (mỗi từ đếm 1 lần) · <i>thẻ</i> (lịch FSRS) · <i>lượt</i> (mỗi lần trả lời).</div>`;
   }
 
-  // 8 chế độ học — dùng chung bộ tạo câu hỏi/chấm điểm/ghi kết quả; gom trong mục thu gọn để màn hình không rối.
-  const audioOk = (typeof skillAudioAvailable === 'function') && skillAudioAvailable();
+  // Chỉ giữ các chế độ ôn chính thức theo lịch FSRS trong "Hôm nay học" (đã bỏ mục luyện bổ sung).
   const mode = (icon, label, onclick, enabled, why) => `<button class="btn" ${enabled ? `onclick="${onclick}"` : 'disabled'} style="text-align:left;padding:10px 12px;font-size:.82rem;line-height:1.35">${icon} ${label}${enabled ? '' : `<div style="font-size:.66rem;font-weight:600;opacity:.8">${why}</div>`}</button>`;
-  const modes = `<details ${nothingToDo ? 'open' : ''} style="margin-top:12px"><summary style="cursor:pointer;font-weight:800;font-size:.9rem;padding:6px 0">🎛 Chế độ học khác</summary>
+  const modes = `<details style="margin-top:12px"><summary style="cursor:pointer;font-weight:800;font-size:.9rem;padding:6px 0">🎛 Chế độ ôn chính thức</summary>
     <div class="gf-mode-cat">📜 Ôn chính thức <span class="gf-badge-fsrs">Cập nhật FSRS</span></div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px">
       ${mode('📅', 'Theo lịch FSRS<br><small>chỉ thẻ đến hạn</small>', "startStudyMode('due')", data.dueCount > 0, 'Không có thẻ đến hạn')}
       ${mode('🆕', 'Học từ mới<br><small>xem → kiểm tra</small>', "startStudyMode('new')", data.newInCurrentLesson > 0, 'Không có từ mới hôm nay')}
     </div>
-    <div class="gf-mode-cat">🎯 Luyện từng kỹ năng <span class="gf-badge-prac">Luyện bổ sung · không đổi FSRS</span></div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px">
-      ${mode('🧠', 'Nhớ chủ động<br><small>nghĩa → chữ Hán</small>', "skStartPractice('recall')", true, '')}
-      ${mode('🎧', 'Luyện nghe<br><small>nghe → chữ Hán / nghĩa</small>', "skStartPractice('listening')", audioOk, 'Máy này không có giọng đọc tiếng Trung')}
-      ${mode('🔤', 'Luyện pinyin<br><small>chữ Hán → pinyin</small>', "skStartPractice('pinyin')", true, '')}
-      ${mode('🎵', 'Luyện thanh điệu<br><small>nghe → chọn cách đọc</small>', "skStartPractice('tone')", audioOk, 'Máy này không có giọng đọc tiếng Trung')}
-      ${mode('📖', 'Dùng từ trong câu<br><small>điền từ vào chỗ trống</small>', "skStartPractice('context')", true, '')}
-      ${mode('🧩', 'Phân biệt từ dễ nhầm', "skStartPractice('confusable')", true, '')}
-      ${mode('⏳', 'Kiểm tra sau khoảng nghỉ' + (b ? ` (${b.delayed})` : ''), "skStartPractice('delayed')", !b || b.delayed > 0, 'Chưa có từ đủ điều kiện')}
-      ${mode('📻', 'Nghe rảnh tay<br><small>podcast từ sắp quên</small>', "openHandsFreePodcast('atrisk')", true, '')}
-    </div>
-    <div class="gf-mode-cat">🖐 Chỉ chạm chọn — không gõ phím, không ghi âm</div>
-    <div style="font-size:.7rem;color:var(--muted);margin-bottom:6px;line-height:1.4">Không cần bàn phím hay micro: chỉ chạm đáp án (phần ghép cặp nghe chỉ bật khi máy có giọng đọc). Luyện bổ sung, không đổi lịch FSRS. Câu 2 đáp án (A hay B?, Đúng/Sai) không cộng vào điểm kỹ năng.</div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-      ${mode('🔗', 'Ghép cặp nhanh<br><small>chữ Hán ↔ nghĩa / pinyin / Hán Việt / âm nghe</small>', "rvStartMatchDrill()", true, '')}
-      ${mode('📜', 'Hán Việt<br><small>Hán Việt ↔ nghĩa / chữ Hán</small>', "skStartPractice('hanviet')", true, '')}
-      ${mode('👁', 'Thanh điệu bằng mắt<br><small>nhìn chữ → chọn thanh đúng</small>', "skStartPractice('tonevis')", true, '')}
-      ${mode('⚔️', 'A hay B?<br><small>các cặp bạn hay nhầm</small>', "skStartPractice('duel')", true, '')}
-      ${mode('✅', 'Đúng hay sai?<br><small>chạm Đúng / Sai nhanh</small>', "skStartPractice('tf')", true, '')}
-      ${mode('🧩', 'Sắp xếp câu<br><small>chạm các mảnh theo đúng thứ tự</small>', "skStartPractice('ordersentence')", true, '')}
-    </div>
-    <div style="font-size:.7rem;color:var(--muted);margin-top:8px;line-height:1.5">Chế độ 1–2 vẫn là ôn chính thức theo FSRS (có đổi lịch ôn). Các chế độ còn lại là luyện bổ sung: chỉ ghi hồ sơ kỹ năng, <b>không đổi lịch FSRS</b>.
-    <label style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" ${rvTypedEnabled() ? 'checked' : ''} onchange="rvSetTypedEnabled(this.checked)"> Cho phép câu tự gõ đáp án trong “Bắt đầu học”</label>
-    <label style="display:flex;gap:6px;align-items:center;margin-top:6px">🧩 Số câu “Sắp xếp câu” thêm vào mỗi buổi “Bắt đầu học”:
-      <select onchange="rvSetOrderPerSession(this.value)" style="font:inherit;padding:2px 6px;border-radius:8px;border:1px solid var(--border);background:var(--paper);color:var(--ink)">${[0,1,2,3,4,5].map(n => `<option value="${n}" ${rvOrderPerSession() === n ? 'selected' : ''}>${n === 0 ? 'Tắt' : n + ' câu'}</option>`).join('')}</select></label></div>
+    <div style="font-size:.7rem;color:var(--muted);margin-top:8px;line-height:1.5">Cả 2 chế độ đều là ôn chính thức theo lịch FSRS (có cập nhật lịch ôn).</div>
   </details>`;
 
   // V115 — BỐ CỤC GỌN: 1 nút lớn + 1 dòng mục tiêu + 3 con số chính. Mọi thứ còn lại gập vào \"Chi tiết\" (trước đây ~9 ô số + đoạn giải
@@ -446,13 +419,9 @@ function renderTodayPanel(data) {
   // dashboard vẫn báo "Cần ôn 50" khiến người học tưởng thiếu câu.
   const sessionCap = tdSessionCapSetting();
   const planned = (data.dueCount || 0) + (data.newInCurrentLesson || 0);
-  // V149: trần = 0 ("Tắt") trước đây KHÔNG có dòng nào (điều kiện `sessionCap > 0`) nên dashboard báo "Cần ôn 100" mà buổi học không có thẻ ôn nào, người học
-  // không biết vì sao. Nay nói rõ + 1 nút bật lại.
-  const capLine = (typeof sessionCap === 'number' && sessionCap === 0 && planned > 0)
-    ? `<div class="td-limit" role="alert" style="color:var(--l10a,#c0392b)">⚠️ “Số thẻ tối đa mỗi buổi học” đang là <b>Tắt</b> nên ${planned} thẻ ôn/từ mới ở trên sẽ KHÔNG vào buổi học. <button class="btn" style="padding:4px 10px;font-size:.75rem;margin-left:4px" onclick="rvSetSentenceCount('all'); invalidateTodayDashboardCache(); render()">Bật lại</button></div>`
-    : ((typeof sessionCap === 'number' && sessionCap > 0 && planned > sessionCap)
-      ? `<div class="td-limit">📏 Mỗi buổi chỉ lấy tối đa ${sessionCap} thẻ (đang còn ${planned} thẻ hôm nay) — bấm “Học tiếp” cuối buổi để lấy thêm, hoặc đổi ở Cài đặt hằng ngày.</div>`
-      : '');
+  const capLine = (typeof sessionCap === 'number' && sessionCap > 0 && planned > sessionCap)
+    ? `<div class="td-limit">📏 Mỗi buổi chỉ lấy tối đa ${sessionCap} thẻ (đang còn ${planned} thẻ hôm nay) — bấm “Học tiếp” cuối buổi để lấy thêm, hoặc đổi ở Cài đặt hằng ngày.</div>`
+    : '';
   const leechBtn = (mem && mem.leech > 0)
     ? `<button class="btn" style="width:100%;margin-top:8px;background:var(--l7c,#fdebd0);color:var(--l7a,#b25f22);" onclick="startLeechSession()">🧲 Học riêng ${mem.leech} từ cứng đầu</button>` : '';
   const detail = `<details style="margin-top:12px"><summary style="cursor:pointer;font-weight:800;font-size:.9rem;padding:6px 0">📊 Chi tiết số liệu</summary>
@@ -476,7 +445,7 @@ function renderTodayPanel(data) {
   return `
     ${goalHtml}
     ${nothingToDo
-      ? `${hasDanglingReview ? `<button class="btn btn-primary" style="width:100%;font-size:1.05rem;padding:15px;margin-bottom:8px;" onclick="ssEnterMode('review')">▶️ Tiếp tục phiên đang học</button>` : ''}<div class="study-empty" style="margin:8px 0">🎉 Bạn đã ôn hết thẻ đến hạn và học hết từ mới của Bài ${escapeHtml(String(data.currentLesson))} hôm nay!<br><span style="font-size:.8rem">Muốn học thêm? Chọn một chế độ luyện bổ sung bên dưới, hoặc chọn thêm Quyển/bài ở Trang chủ.</span></div>`
+      ? `${hasDanglingReview ? `<button class="btn btn-primary" style="width:100%;font-size:1.05rem;padding:15px;margin-bottom:8px;" onclick="ssEnterMode('review')">▶️ Tiếp tục phiên đang học</button>` : ''}<div class="study-empty" style="margin:8px 0">🎉 Bạn đã ôn hết thẻ đến hạn và học hết từ mới của Bài ${escapeHtml(String(data.currentLesson))} hôm nay!<br><span style="font-size:.8rem">Muốn học thêm? Chọn thêm Quyển/bài ở Trang chủ, hoặc tăng giới hạn ngày trong Cài đặt hằng ngày.</span></div>`
       : `<button class="btn btn-primary" style="width:100%;font-size:1.05rem;padding:15px;" onclick="ssEnterMode('review')">${hasDanglingReview ? '▶️ Tiếp tục phiên học' : '▶️ Bắt đầu học'}</button>`}
     ${summary}
     ${progressHtml}

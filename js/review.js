@@ -138,17 +138,19 @@ function rvSentenceCountSetting() {
   let n = parseInt(v2, 10);
   if (!Number.isFinite(n)) {
     const old = parseInt(rvLsGet('rvSessionCards'), 10);
-    // V149 FIX ("hệ thống không trả thẻ ôn tập"): ở bản trước V138 khoá cũ `rvSessionCards` có nghĩa "0 = KHÔNG giới hạn" (và 0 là mặc định),
-    // còn từ V138 số 0 bị đổi nghĩa thành "TẮT thẻ chính thức". Máy nào còn giá trị '0' cũ (hoặc số âm/rác) sẽ bị tắt sạch thẻ ôn + từ mới dù
-    // dashboard vẫn báo "Cần ôn 100 · Từ mới 20" (buổi học chỉ còn câu luyện bổ sung). Giá trị cũ ≤ 0 → coi như chưa chọn ('all').
-    // Chỉ khoá MỚI `rvSessionCardsV2` (người học tự chọn "Tắt" trong Cài đặt) mới được phép là 0.
     if (!Number.isFinite(old) || old <= 0 || old === 6) return 'all';
     n = old;
   }
-  return Math.max(0, Math.min(15, Math.round(n)));
+  // Đã bỏ chế độ "chỉ luyện bổ sung" trong Hôm nay học → giá trị ≤ 0 quy về 'all' để không bao giờ tắt thẻ FSRS.
+  if (n <= 0) return 'all';
+  return Math.max(1, Math.min(15, Math.round(n)));
 }
 function rvSentenceCount() { const s = rvSentenceCountSetting(); return s === 'all' ? Infinity : s; }
-function rvSetSentenceCount(v) { rvLsSet('rvSessionCardsV2', v === 'all' ? 'all' : String(Math.max(0, Math.min(15, parseInt(v, 10) || 0)))); }
+function rvSetSentenceCount(v) {
+  if (v === 'all') { rvLsSet('rvSessionCardsV2', 'all'); return; }
+  const n = parseInt(v, 10);
+  rvLsSet('rvSessionCardsV2', (!Number.isFinite(n) || n <= 0) ? 'all' : String(Math.max(1, Math.min(15, n))));
+}
 // Chỉ tự chọn rating khi trả lời ĐÚNG và người học chưa bấm "Đổi". Trả lời SAI → KHÔNG tự chuyển câu: phải có thời gian đọc đáp án
 // (trước V115 màn đáp án của câu sai chỉ có 2 giây rồi tự đi — đúng lúc sửa lỗi quan trọng nhất).
 function rvShouldAutoCommit() { return !!(rvLastAnswer && rvLastAnswer.correct) && !rvRatingExpanded; }
@@ -583,12 +585,18 @@ async function startStudySession(weakMode, forceNew) {
     if (saved && rvSavedSessionIsHollow(saved)) { sqClearPersisted(savedKey); saved = null; }
     if (saved && saved.items.length && sqLessonFilterMatches(saved.lessonFilter)) {
       const applied = rvApplyGradedMarker(saved); // V179 (2): thẻ đã chấm & ghi lên server trước khi thoát → coi như đã xong
-      const candidates = applied.items.filter(it => (it.type !== 'review' && it.type !== 'new') || !sessionKnownHz.has(it.word.hz)); // V106: chỉ lọc thẻ FSRS đã biết; giữ câu luyện bổ sung
+      // Đã bỏ luyện bổ sung trong Hôm nay học: khi khôi phục phiên cũ chỉ giữ thẻ FSRS chính thức (chuyển 'check' từ mới cũ thành 'new').
+      const officialSaved = applied.items
+        .map(it => (it && it.type === 'check' && it.origType === 'new')
+          ? Object.assign({}, it, { type: 'new', introduced: true, introExposurePending: true })
+          : it)
+        .filter(rvIsOfficialItem);
+      const candidates = officialSaved.filter(it => !sessionKnownHz.has(it.word.hz));
       // V179 (3): bỏ thẻ chính thức đã được ôn ở máy/tab khác kể từ khi phiên bắt đầu (hỏi server; lỗi/quá thời gian → bỏ qua)
       if (candidates.some(rvIsOfficialItem)) { const el0 = document.getElementById('content'); if (el0) el0.innerHTML = `<div class="study-empty">Đang khôi phục phiên học...</div>`; }
       const reviewedHz = await rvFetchReviewedElsewhere(candidates, saved.startTime || saved.savedAt);
       const filteredItems = reviewedHz.size ? candidates.filter(it => !(rvIsOfficialItem(it) && reviewedHz.has(it.word.hz))) : candidates;
-      const purged = applied.items.length - filteredItems.length;
+      const purged = officialSaved.length - filteredItems.length;
       if (filteredItems.length) {
         if (applied.knownHz) { sessionKnownHz.add(applied.knownHz); saveSessionKnownHz(); sqPurgeHzFromAllQueues(applied.knownHz); } // như rvAdvanceQueue khi trả lời đúng
         rvQueue = sqCreate(); // V179 (1): hàng đợi MỚI — không thừa hưởng cờ practiceOnly/trạng thái của buổi luyện tập độc lập trước đó
@@ -670,15 +678,8 @@ async function startStudySession(weakMode, forceNew) {
     reviewCount = list.filter(it => it.type === 'review').length;
     newCount = list.filter(it => it.type === 'new').length;
   }
-  // V106: thêm nguồn thứ 3 (từ hay trả lời sai) + 1 bài ghép cặp; thẻ FSRS chính thức giữ nguyên thứ tự.
-  let sessionItems = list, extraCount = 0;
-  if (!rvWeakMode && !onlyType) {
-    const ex = await rvAddExtras(sessionItems);
-    extraCount = ex.extraCount;
-    sessionItems = rvInsertOrderSentence(ex.items); // V135: câu sắp xếp câu (luyện bổ sung) trước
-    sessionItems = rvInsertToneRecognition(sessionItems); // V137: câu nhận biết thanh điệu (luyện bổ sung)
-    sessionItems = rvInsertMatch(sessionItems);
-  }
+  // Hôm nay học chỉ chạy thuần thẻ FSRS chính thức (đã bỏ chèn câu luyện bổ sung: extra, sắp xếp câu, thanh điệu, ghép cặp).
+  const sessionItems = list, extraCount = 0;
   rvQueue.items = sessionItems;
   rvSummary = { reviewCount: reviewCount || 0, newCount: newCount || 0 };
   rvBlockedByBacklog = !!blockedByBacklog;
@@ -856,12 +857,11 @@ function rvPrepareCurrentCard() {
   vtMarkStart(); // "review nhiễu khi thoát ra vào lại" — reset bộ đếm ẩn cho câu hỏi MỚI này
 }
 
-// Người học xem xong từ mới → câu kiểm tra nhanh (luyện bổ sung, không tính FSRS). Thẻ FSRS chính thức của
-// từ này được đưa lại vào hàng đợi sau RV_NEW_GAP thẻ khi câu kiểm tra xong (xem rvAdvanceQueue).
+// Người học xem xong từ mới → kiểm tra ngay bằng thẻ FSRS chính thức (không chèn câu luyện bổ sung 'check').
 function rvIntroDone() {
   const it = rvQueue.items[0];
   if (!it || rvPhase !== 'intro') return;
-  rvQueue.items[0] = Object.assign({}, it, { type: 'check', introduced: true, origType: 'new' });
+  rvQueue.items[0] = Object.assign({}, it, { type: 'new', introduced: true, introExposurePending: true });
   rvPrepareCurrentCard();
   render();
 }
@@ -1358,16 +1358,13 @@ function rvStartHtml() {
     <div class="rv-start-grid">
       ${cell(i.newCount, 'Từ mới')}
       ${cell(i.reviewCount, 'Thẻ đến hạn ôn (FSRS)')}
-      ${i.extraCount > 0 ? cell(i.extraCount, 'Từ cần luyện thêm') : ''}
-      ${cell('~' + i.estimated, 'Số câu dự kiến')}
+      ${cell(i.estimated, 'Tổng số thẻ')}
     </div>
     ${rvBlockedByBacklog ? `<div class="rv-explain">⏳ Đang có ${rvTotalDue} thẻ cần ôn, nên hệ thống tạm chặn học thêm từ mới cho đến khi ôn hết.</div>` : ''}
-    ${rvCapOffSkipped > 0 ? `<div class="rv-explain" role="alert">⚠️ Cài đặt “Số thẻ tối đa mỗi buổi học” đang là <b>Tắt</b> nên ${rvCapOffSkipped} thẻ ôn/từ mới KHÔNG được đưa vào buổi này (chỉ còn câu luyện bổ sung).<div style="text-align:center;margin-top:8px"><button class="btn btn-primary" onclick="rvEnableOfficialCards()">Bật lại thẻ ôn tập</button></div></div>` : ''}
     ${rvModePickerHtml()}
     ${rvPlanHtml()}
     <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:8px">
       <button class="btn btn-primary" onclick="rvBeginSession()">▶️ Bắt đầu học</button>
-      ${i.extraCount > 0 ? `<button class="btn" onclick="rvStartWeakPractice()">🎯 Chỉ luyện từ hay sai</button>` : ''}
       <button class="btn" style="background:var(--border)" onclick="goTab('today')">Quay lại</button>
     </div>
   </div>`;
@@ -1429,7 +1426,7 @@ function rvSummaryHtml() {
       <div class="rv-start-cell"><div class="rv-start-num">${acc}%</div><div class="rv-start-lbl">Tỉ lệ đúng trong buổi</div></div>
       <div class="rv-start-cell"><div class="rv-start-num">${mins == null ? '—' : mins + ' phút'}</div><div class="rv-start-lbl">Thời gian học</div></div>
     </div>
-    <div style="font-size:.85rem;margin:2px 0 6px"><b>Lượt ôn chính thức:</b> ${SMY.officialAnswers} · <b>Luyện bổ sung:</b> ${SMY.practiceAnswers}</div>
+    <div style="font-size:.85rem;margin:2px 0 6px"><b>Lượt ôn chính thức:</b> ${SMY.officialAnswers}${SMY.practiceAnswers ? ` · <b>Luyện bổ sung:</b> ${SMY.practiceAnswers}` : ''}</div>
     <div style="font-weight:800;margin-top:6px">Kết quả theo dạng bài</div>
     <table class="rv-sum-table"><tr><th>Dạng bài</th><th>Đúng</th><th>Tỉ lệ</th></tr>${typeRows}</table>
     <div style="font-weight:800">Kỹ năng trong buổi này</div>
@@ -1444,14 +1441,13 @@ function rvSummaryHtml() {
     ${attentionHz.size ? `<div style="font-weight:800;margin-top:6px">Từ cần chú ý (sai từ 2 lần trong buổi)</div><div style="font-size:1rem;margin:4px 0 8px">${[...attentionHz].slice(0, 10).map(hz => escapeHtml(hz)).join('　')}</div>` : ''}
     <div class="rv-explain">Tỉ lệ đúng trong một buổi chỉ cho biết bạn làm bài ra sao hôm nay — chưa phải mức độ ghi nhớ lâu dài.</div>
     <div style="font-weight:800;margin-top:8px">2 · Ghi nhớ qua nhiều lần kiểm tra</div>
-    <div class="rv-explain">Buổi này có <b>${officialN}</b> lượt ôn chính thức đã được ghi vào lịch FSRS (các câu luyện bổ sung không đổi lịch). Một buổi học không đủ để kết luận bạn đã thuộc từ — độ nhớ dài hạn do lịch FSRS theo dõi qua nhiều ngày; xem ở tab <b>Tiến bộ</b>.</div>
+    <div class="rv-explain">Buổi này có <b>${officialN}</b> lượt ôn chính thức đã được ghi vào lịch FSRS. Một buổi học không đủ để kết luận bạn đã thuộc từ — độ nhớ dài hạn do lịch FSRS theo dõi qua nhiều ngày; xem ở tab <b>Tiến bộ</b>.</div>
     <div style="font-weight:800">3 · Vận dụng trong ngữ cảnh</div>
     <div class="rv-explain">${ctxLog.length ? `Câu điền từ vào câu: đúng ${ctxLog.filter(e => e.correct).length}/${ctxLog.length}${ctxLog.length < 3 ? ' (còn ít câu — chưa đủ để kết luận)' : ''}.` : 'Buổi này chưa có câu điền từ vào câu nên chưa có dữ liệu về khả năng dùng từ trong ngữ cảnh.'}</div>
     <div style="font-weight:800">Gợi ý luyện tiếp</div>
     <ul class="rv-leech-list">${nextTips.map(t => `<li>${escapeHtml(t)}</li>`).join('')}</ul>
     <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:10px">
-      ${wrongWords.length ? `<button class="btn btn-primary" onclick="rvStartRedoWrong()">🔁 Luyện lại câu sai</button>` : ''}
-      <button class="btn ${wrongWords.length ? '' : 'btn-primary'}" onclick="${(typeof rvLeechMode !== 'undefined' && rvLeechMode) ? 'startLeechSession()' : `startStudySession(${rvWeakMode}, true)`}">▶️ Học tiếp</button>
+      <button class="btn btn-primary" onclick="${(typeof rvLeechMode !== 'undefined' && rvLeechMode) ? 'startLeechSession()' : `startStudySession(${rvWeakMode}, true)`}">▶️ Học tiếp</button>
       <button class="btn" onclick="rvRelearnFromStart()">🔁 Học lại từ đầu</button>
       <button class="btn" onclick="goTab('skills')">📈 Phân tích năng lực</button>
       <button class="btn" style="background:var(--border)" onclick="goTab('today')">✅ Kết thúc buổi học</button>
@@ -1847,15 +1843,7 @@ function rvAdvanceQueue() {
     if (!Array.isArray(rvQueue.completedCards)) rvQueue.completedCards = [];
     rvQueue.completedCards.push({ hz: it.word.hz, l: it.word.l, correct: ok, at: Date.now() });
     if (ok) { sessionKnownHz.add(it.word.hz); saveSessionKnownHz(); sqPurgeHzFromAllQueues(it.word.hz); } // V74: loại khỏi TẤT CẢ tab khác; FIX: persist qua reload; purge khỏi hàng đợi tab khác
-    else {
-      // V138 — CHỐNG REVIEW TRÙNG: KHÔNG đưa thẻ chính thức trả lời sai quay lại hàng đợi. Mỗi thẻ chỉ được ĐÁNH
-      // GIÁ FSRS tối đa 1 lần mỗi phiên (yêu cầu V138); thẻ sẽ đến hạn lại theo đúng lịch FSRS. Vẫn chèn 1 câu
-      // LUYỆN BỔ SUNG (type 'redo', KHÔNG đổi lịch FSRS) sau RV_CORRECTION_GAP thẻ để sửa lỗi ngay.
-      if (rvQueue.items.length > RV_CORRECTION_GAP && SM.canQueueRedo(rvLog, rvQueue.items, it.word.hz)) {
-        rvQueue.items.splice(RV_CORRECTION_GAP, 0,
-          { type: 'redo', word: it.word, failedTypes: rvQuestion ? [rvQuestion.typeId] : [], targetSkill: rvQuestion ? rvQuestion.skill : undefined, correction: true });
-      }
-    }
+    // Thẻ FSRS sai không quay lại hàng đợi và không chèn câu luyện bổ sung 'redo' — sẽ đến hạn lại theo lịch FSRS.
   }
   rvAdaptExtras(); // V128 giai đoạn 3: trước khi kiểm tra "hết hàng đợi" và trước khi lưu phiên → bản lưu phản ánh hàng đợi đã bớt
   const savedKey = rvStorageMode();
@@ -2065,7 +2053,7 @@ function rvBuildStartInfo(items, extraCount, scopeLessons) {
   const matchN = items.filter(i => i.type === 'match').length;
   const orderN = items.filter(i => i.type === 'order').length; // V135: câu sắp xếp câu (luyện bổ sung) — con số "dự kiến" phải tính cả
   const toneN = items.filter(i => i.type === 'tone').length; // V137: câu nhận biết thanh điệu (luyện bổ sung)
-  return { lessons, newCount, reviewCount, extraCount, estimated: reviewCount + newCount * 2 + extraCount + matchN + orderN + toneN };
+  return { lessons, newCount, reviewCount, extraCount: 0, estimated: reviewCount + newCount };
 }
 function rvBeginSession() {
   if (rvStage !== 'start') return;
