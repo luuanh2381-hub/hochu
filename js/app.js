@@ -94,6 +94,7 @@ async function ensureVocabLoaded(bookIds) {
 // 1 lượt đi-về mạng mỗi lần mở app). Chỉ trường hợp lần đầu đăng nhập trên máy này (chưa có cache)
 // mới cần đợi bootAuth xong để biết đúng Quyển/bài đã chọn trước khi tải.
 const hasCachedProgress = !!(authToken && authUsername && localStorage.getItem('progressCache_' + authUsername));
+window.__appBooted = true;
 const bootPromise = bootAuth();
 // V102: loadBookDefs() PHẢI xong TRƯỚC ensureVocabLoaded (đọc BOOKS để biết bài nào cần tải) — nếu
 // Quyển đang chọn là 1 Quyển tự khai báo (id >= 3000) mà BOOKS chưa kịp gộp thêm, ensureVocabLoaded
@@ -110,6 +111,8 @@ bootPromise.then(async () => {
             // khiến render()/loadHanziParts() bên dưới không bao giờ chạy sau khi tải xong vocab.
 
   loadHanziParts().then(() => render()); // tải chiết tự bộ thủ ngầm phía sau, không chặn hiển thị ban đầu
+}).catch(() => {
+  try { render(); } catch {}
 });
 
 // ── Widget liên hệ Zalo (nổi góc màn hình) ──
@@ -167,9 +170,32 @@ async function triggerPwaInstall() {
   const btn = document.getElementById('pwa-install-btn');
   if (btn) btn.style.display = 'none';
 }
+let _swReg = null;
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
+      .then((reg) => { _swReg = reg; })
+      .catch(() => {});
   });
 }
+
+// Khôi phục khi mở lại PWA từ chế độ ngủ / bfcache trên tablet (iPad/Android)
+function pwaEnsureAlive() {
+  const el = document.getElementById('content');
+  const gate = document.getElementById('auth-gate');
+  const gateOpen = !!(gate && gate.style.display === 'flex');
+  if (!gateOpen && el && (!el.innerHTML.trim() || el.querySelector('#boot-splash'))) {
+    try { render(); } catch {}
+  }
+  if (_swReg && navigator.onLine !== false) {
+    try { _swReg.update().catch(() => {}); } catch {}
+  }
+}
+window.addEventListener('pageshow', (e) => { if (e && e.persisted) pwaEnsureAlive(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') pwaEnsureAlive();
+});
+window.addEventListener('online', () => {
+  if (_swReg) { try { _swReg.update().catch(() => {}); } catch {} }
+});
 

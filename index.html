@@ -4,16 +4,19 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#B9382C">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="学中文">
 <link rel="manifest" href="/manifest.json">
 <link rel="icon" type="image/svg+xml" href="/icons/app-icon.svg">
-<link rel="apple-touch-icon" href="/icons/app-icon.svg">
+<link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
 <title>学中文 · Học Tiếng Trung</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=Noto+Serif+SC:wght@500;600;700;800;900&display=swap" rel="stylesheet" crossorigin="anonymous">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=Noto+Serif+SC:wght@500;600;700;800;900&display=swap" rel="stylesheet" media="print" onload="this.media='all'" crossorigin="anonymous">
+<noscript><link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=Noto+Serif+SC:wght@500;600;700;800;900&display=swap" rel="stylesheet" crossorigin="anonymous"></noscript>
 <link rel="stylesheet" href="/css/styles.css">
 <link rel="stylesheet" href="/css/conversation-v155.css">
 <link rel="stylesheet" href="/css/design-guofeng.css">
@@ -283,7 +286,41 @@
 
 <div id="subnav" style="display:none;"></div>
 
-<div id="content"></div>
+<div id="content"><div id="boot-splash" class="study-empty" style="padding:36px 16px;text-align:center">⏳ Đang mở ứng dụng…</div></div>
+<script>
+// Watchdog chống kẹt màn hình trắng khi mở PWA trên tablet (mạng Wi-Fi mới thức dậy / cache SW lỗi / script tải đứt)
+(function(){
+  window.__pwaResetAndReload = async function() {
+    try {
+      if ('caches' in window) {
+        var ks = await caches.keys();
+        await Promise.all(ks.map(function(k){ return caches.delete(k); }));
+      }
+      if ('serviceWorker' in navigator) {
+        var regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map(function(r){ return r.unregister(); }));
+      }
+    } catch (e) {}
+    location.replace(location.pathname + '?r=' + Date.now());
+  };
+  setTimeout(function() {
+    var gate = document.getElementById('auth-gate');
+    if (gate && gate.style.display === 'flex') return;
+    var stillSplash = !!document.getElementById('boot-splash');
+    if (window.__appBooted && !stillSplash) return;
+    var el = document.getElementById('content');
+    if (!el) return;
+    el.innerHTML = '<div class="panel" style="max-width:420px;margin:24px auto;text-align:center;padding:24px">' +
+      '<div style="font-size:2rem">⚠️</div>' +
+      '<div style="font-weight:800;font-size:1.05rem;margin:8px 0">Ứng dụng tải lâu bất thường</div>' +
+      '<div style="font-size:.86rem;opacity:.8;margin-bottom:16px;line-height:1.5">Có thể mạng trên máy tính bảng vừa mới kết nối lại hoặc bộ nhớ đệm đang bị cũ. Dữ liệu đăng nhập và tiến độ học vẫn được giữ nguyên.</div>' +
+      '<div style="display:flex;flex-direction:column;gap:8px">' +
+      '<button class="btn btn-primary" onclick="location.reload()">🔄 Tải lại ứng dụng</button>' +
+      '<button class="btn" onclick="window.__pwaResetAndReload()">🧹 Làm mới bộ nhớ đệm &amp; mở lại</button>' +
+      '</div></div>';
+  }, 8000);
+})();
+</script>
 
 <!-- V116: bảng "Thêm" (mở từ nút ⋯ ở thanh dưới). id tab-admin / tab-vocab giữ nguyên để auth.js bật/tắt theo quyền. -->
 <div id="more-sheet" style="display:none;">
